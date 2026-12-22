@@ -42,42 +42,56 @@ jobs:
       - name: Install dependencies
         run: pip install --quiet pandas numpy lightgbm scikit-learn openpyxl yfinance certifi
 
+      - name: Locate app directory
+        id: loc
+        run: |
+          if [ -f core/3_ml-mispricing-private/auto_paper_sim.py ]; then
+            echo "app_dir=core/3_ml-mispricing-private" >> "$GITHUB_OUTPUT"
+          else
+            echo "app_dir=core" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Restore cached OHLCV data and monthly model
         uses: actions/cache@v4
         with:
           path: |
-            core/data/daily_ohlcv.pkl
-            core/paper_trading/model_*.pkl
+            ${{ steps.loc.outputs.app_dir }}/data/daily_ohlcv.pkl
+            ${{ steps.loc.outputs.app_dir }}/paper_trading/model_*.pkl
           key: ml-paper-data-${{ github.run_id }}
           restore-keys: |
             ml-paper-data-
 
       - name: Fetch initial OHLCV if missing
-        working-directory: core
+        working-directory: ${{ steps.loc.outputs.app_dir }}
         run: |
           if [ ! -f data/daily_ohlcv.pkl ]; then
             python fetch_ohlcv.py > /tmp/fetch_ohlcv.log 2>&1
           fi
 
       - name: Run daily paper trading simulator (quiet public logs)
-        working-directory: core
+        working-directory: ${{ steps.loc.outputs.app_dir }}
         run: |
           mkdir -p paper_sim
           python auto_paper_sim.py > paper_sim/last_actions.log 2>&1
           echo "Daily paper run completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
       - name: Sync state to private repo and publish dashboard to public repo
-        if: always() && hashFiles('core/auto_paper_sim.py') != ''
+        if: always() && steps.loc.outputs.app_dir != ''
         run: |
+          APP_DIR="${{ steps.loc.outputs.app_dir }}"
           mkdir -p public/docs
-          if [ -f core/paper_sim/dashboard.html ]; then
-            cp core/paper_sim/dashboard.html public/docs/index.html
+          if [ -f "${APP_DIR}/paper_sim/dashboard.html" ]; then
+            cp "${APP_DIR}/paper_sim/dashboard.html" public/docs/index.html
           fi
 
           cd core
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -f paper_sim/ || true
+          if [ "$APP_DIR" = "core" ]; then
+            git add -f paper_sim/ || true
+          else
+            git add -f "${APP_DIR#core/}/paper_sim/" || true
+          fi
           if ! git diff --staged --quiet; then
             git commit -m "Daily paper state sync $(date -u +%Y-%m-%d)"
             git push
