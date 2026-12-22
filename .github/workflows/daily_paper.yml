@@ -1,0 +1,93 @@
+name: Daily US Paper Runner (Auto-Retry)
+
+on:
+  schedule:
+    # Mon-Fri at 22:15 UTC (after US market close)
+    - cron: '15 22 * * 1-5'
+    # Auto-recovery retry 2 hours later (Tue-Sat 00:15 UTC) in case of GitHub maintenance;
+    # if the main run already succeeded, the simulator skips idempotently.
+    - cron: '15 0 * * 2-6'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ml-daily-paper
+  cancel-in-progress: false
+
+jobs:
+  run-paper-sim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout public runner repo (for GitHub Pages dashboard)
+        uses: actions/checkout@v4
+        with:
+          path: public
+
+      - name: Checkout private core repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.PRIVATE_REPO }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: core
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install --quiet pandas numpy lightgbm scikit-learn openpyxl yfinance certifi
+
+      - name: Restore cached OHLCV data and monthly model
+        uses: actions/cache@v4
+        with:
+          path: |
+            core/data/daily_ohlcv.pkl
+            core/paper_trading/model_*.pkl
+          key: ml-paper-data-${{ github.run_id }}
+          restore-keys: |
+            ml-paper-data-
+
+      - name: Fetch initial OHLCV if missing
+        working-directory: core
+        run: |
+          if [ ! -f data/daily_ohlcv.pkl ]; then
+            python fetch_ohlcv.py > /tmp/fetch_ohlcv.log 2>&1
+          fi
+
+      - name: Run daily paper trading simulator (quiet public logs)
+        working-directory: core
+        run: |
+          mkdir -p paper_sim
+          python auto_paper_sim.py > paper_sim/last_actions.log 2>&1
+          echo "Daily paper run completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+      - name: Sync state to private repo and publish dashboard to public repo
+        if: always() && hashFiles('core/auto_paper_sim.py') != ''
+        run: |
+          mkdir -p public/docs
+          if [ -f core/paper_sim/dashboard.html ]; then
+            cp core/paper_sim/dashboard.html public/docs/index.html
+          fi
+
+          cd core
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f paper_sim/ || true
+          if ! git diff --staged --quiet; then
+            git commit -m "Daily paper state sync $(date -u +%Y-%m-%d)"
+            git push
+          fi
+
+          cd ../public
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/index.html || true
+          if ! git diff --staged --quiet; then
+            git commit -m "Dashboard update $(date -u +%Y-%m-%d)"
+            git push
+          fi
