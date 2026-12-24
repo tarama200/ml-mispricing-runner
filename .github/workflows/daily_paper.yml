@@ -62,12 +62,12 @@ jobs:
             ml-paper-data-
 
       - name: Fetch initial OHLCV if missing
-     working-directory: ${{ steps.loc.outputs.app_dir }}
-     run: |
-       if [ ! -f data/daily_ohlcv.pkl ]; then
-         ls -la
-         python fetch_ohlcv.py
-       fi
+        working-directory: ${{ steps.loc.outputs.app_dir }}
+        run: |
+          if [ ! -f data/daily_ohlcv.pkl ]; then
+            ls -la
+            python fetch_ohlcv.py
+          fi
 
       - name: Run daily paper trading simulator (quiet public logs)
         working-directory: ${{ steps.loc.outputs.app_dir }}
